@@ -10,9 +10,24 @@ export ASSUME_ALWAYS_YES=yes
 export HF_HOME=/opt/hf-cache
 echo 'export HF_HOME=/opt/hf-cache' >> /etc/profile
 
+# 0. DNS. On this image DHCP runs but leaves /etc/resolv.conf empty, so every lookup fails.
+#    169.254.169.253 is Amazon's resolver for any VPC.
+printf 'nameserver 169.254.169.253\n' > /etc/resolv.conf
+host pkg.freebsd.org >/dev/null || { echo "DNS check failed"; exit 1; }
+
+# retry: first boot can hold the pkg database lock (another pkg run), which fails the call. Retry instead.
+retry() {
+  n=0
+  until "$@"; do
+    n=$((n + 1))
+    [ "$n" -ge 20 ] && { echo "gave up after $n tries: $*"; return 1; }
+    sleep 30
+  done
+}
+
 # 1. Base packages + pkg ffmpeg (FreeBSD ports build ffmpeg with libx264/libx265 by default)
-pkg update -f
-pkg install -y ffmpeg node22 npm-node22 python311 py311-pip
+retry pkg update -f
+retry pkg install -y ffmpeg node22 npm-node22 python311 tmux
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 node --version

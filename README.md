@@ -20,13 +20,32 @@ Both instance types have 8 vCPU and 16 GiB RAM.
 ## Prerequisites
 
 - AWS CLI v2 on your Mac, with credentials for the target account and region (default `us-east-1`).
-- An EC2 key pair. Its name goes in `KEY_NAME`. You need the matching private key for SSH.
-- A security group that allows TCP 22 from your IP. Its ID goes in `SG_ID`.
-- Optional: a subnet ID in `SUBNET_ID`. Otherwise the default VPC is used.
+- An EC2 key pair in the target region. You need the matching private key for SSH.
+- A security group that allows TCP 22 from your IP.
+- A subnet in the security group's VPC, with a route to an internet gateway. Bench boxes need outbound internet at bootstrap (pkg, apt, pip, npm).
+
+## Key pair, security group and subnet
+
+`launch` needs a key pair name (`KEY_NAME`), a security group ID (`SG_ID`) and a subnet ID (`SUBNET_ID`). It finds them in this order:
+
+1. The env var, if set.
+2. The saved choice for the region in `~/.config/bench-ec2/<region>.env`.
+3. If neither exists, it lists what exists in the region and asks you to pick. The choice is saved for next time.
+
+The subnet must be in the security group's VPC. The script lists only that VPC's subnets. A saved subnet is reused only with the saved security group.
+
+Why the subnet matters: without a default VPC, `RunInstances` fails with `VPCIdNotSpecified` unless a subnet is given.
+
+```sh
+./bench.sh config    # re-pick and save, e.g. after changing key pairs, groups or subnets
+```
+
+The picker needs a terminal. In a script with no terminal, set the env vars instead.
 
 ## Usage
 
 ```sh
+# optional overrides; otherwise saved choices or the picker are used
 export KEY_NAME=<your-key-pair-name>
 export SG_ID=<sg-id>
 # optional
@@ -35,6 +54,7 @@ export REGION=us-east-1
 export VOLUME_GB=60
 
 ./bench.sh launch ubuntu c7i [suffix]    # suffix is optional, added to the Name tag
+./bench.sh config                        # re-pick key pair and security group
 ./bench.sh list                          # status, IPs, launch times
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
@@ -44,9 +64,10 @@ Each launch:
 - Makes a one-time spot request. A spot interruption terminates the instance.
 - Attaches a gp3 root volume of `VOLUME_GB` GiB, deleted on termination.
 - Requires IMDSv2.
+- Gets a public IP (`AssociatePublicIpAddress=true`). Bootstrap needs outbound internet, and with no NAT gateway a box without a public IP can't reach the package mirrors. The security group limits SSH to your IP.
 - Tags the instance `purpose=peertube-bench`, plus `os` and `family`. `list` and `terminate all` use that tag, so they only touch bench boxes.
 - Resolves the AMI at launch time. Ubuntu uses the Canonical SSM parameter for 24.04. FreeBSD uses the newest `FreeBSD 15.2-RELEASE-<arch> cloud-init UFS` image from account `782442783595`.
-- Waits for the instance to reach `running`, then prints the instance ID, the SSH command, and the bootstrap log command.
+- Waits for the instance to reach `running`, then prints the instance ID, its public and private IPs, the SSH command, and the bootstrap log command.
 
 ## What gets installed
 
@@ -55,6 +76,7 @@ Both bootstraps run once as root on first boot. Each writes a log to `/var/log/b
 Installed on both:
 - **ffmpeg:** the distro build. Ubuntu 24.04 has ffmpeg 6.1 from apt. FreeBSD uses `pkg install ffmpeg`. The bootstrap checks that libx264 and libx265 are present and exits if not. This is the platform's standard build, not a custom-tuned one.
 - **Node.js 22 LTS:** from NodeSource on Ubuntu, from pkg (`node22`, `npm-node22`) on FreeBSD.
+- **tmux:** from apt on Ubuntu, from pkg on FreeBSD, for running long jobs in a detachable session.
 - **whisper-ctranslate2 0.5.9:** the runner's default CPU transcription engine, in a venv at `/opt/whisper`. Symlinked to `/usr/local/bin/whisper-ctranslate2`.
 - **@peertube/peertube-runner 0.8.0:** installed globally with npm. This is the latest published version. The PeerTube repo's `packages/peertube-runner` is 0.7.0, so check which one you want.
 - **Default model:** `small`, pre-downloaded with a 1-second silent clip, using int8 on CPU. The Hugging Face cache is at `/opt/hf-cache` (`HF_HOME` is set in `/etc/profile.d/bench.sh` on Ubuntu and appended to `/etc/profile` on FreeBSD).
@@ -63,9 +85,9 @@ Installed on both:
 
 1. Wait for the bootstrap to finish:
    ```sh
-   ssh ubuntu@<ip> 'sudo tail -f /var/log/bench-bootstrap.log'     # Ubuntu
-   ssh ec2-user@<ip> 'sudo tail -f /var/log/bench-bootstrap.log'   # FreeBSD
-   ssh <user>@<ip> 'cat /var/log/bench-ready'
+   ssh ubuntu@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'     # Ubuntu
+   ssh ec2-user@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'   # FreeBSD
+   ssh <user>@<public-ip> 'cat /var/log/bench-ready'
    ```
    Start timing benchmark jobs only after `bench-ready` exists. Bootstrap time is not part of the benchmark.
 2. Check the tools:
@@ -80,7 +102,7 @@ Installed on both:
 
 ## Known risks
 
-- **FreeBSD is not verified.** Package names are unconfirmed on a live host. `ctranslate2` and `av` have no FreeBSD wheels, so pip builds them from source. That may be slow or fail. Check `/var/log/bench-bootstrap.log` first.
+- **FreeBSD is partly verified.** On a live 15.2 box, DHCP leaves `/etc/resolv.conf` empty, so the bootstrap sets `nameserver 169.254.169.253` first. With that, `pkg update` and the packages `ffmpeg`, `node22`, `npm-node22` and `python311` resolve. `py311-pip` is not a package here, so the venv's bundled pip is used. `ctranslate2` and `av` have no FreeBSD wheels, so pip builds them from source. That may be slow or fail. Check `/var/log/bench-bootstrap.log` first.
 - **ffmpeg versions differ.** Ubuntu 24.04 has 6.1. FreeBSD's version comes from the ports tree. Note that when comparing results across OSes.
 - **Spot interruption** terminates the instance and skews results. Check for interruptions before trusting a run.
 - **Costs** accrue while instances run. Terminate boxes you aren't using.

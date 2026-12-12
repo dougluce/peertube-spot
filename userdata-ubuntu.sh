@@ -10,7 +10,7 @@ echo 'export HF_HOME=/opt/hf-cache' > /etc/profile.d/bench.sh
 
 # 1. Base packages + distro ffmpeg (Ubuntu builds include libx264/libx265 and NEON/AVX2 paths for the host arch)
 apt-get update
-apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl
+apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl tmux
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 
