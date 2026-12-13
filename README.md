@@ -56,6 +56,7 @@ export VOLUME_GB=60
 ./bench.sh launch ubuntu c7i [suffix]    # suffix is optional, added to the Name tag
 ./bench.sh config                        # re-pick key pair and security group
 ./bench.sh list                          # status, IPs, launch times
+./bench.sh ssh <instance-id>             # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override)
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
 ```

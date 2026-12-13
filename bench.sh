@@ -3,8 +3,12 @@
 #
 #   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
 #   ./bench.sh list                                        list bench instances
+#   ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
 #   ./bench.sh terminate <instance-id|all>                 stop billing
 #   ./bench.sh config                                      re-pick key pair and security group
+#
+# ssh uses SSH_KEY (default ~/.ssh/aws-freebsd-us-east-1-primary) and JUMP_HOST (default orla),
+# and connects to the private IP.
 #
 # Key pair (KEY_NAME), security group (SG_ID) and subnet (SUBNET_ID) resolve in this order:
 #   1. env var, if set
@@ -23,6 +27,8 @@ REGION=${REGION:-us-east-1}
 VOLUME_GB=${VOLUME_GB:-60}
 TAG_KEY=purpose
 TAG_VAL=peertube-bench
+SSH_KEY=${SSH_KEY:-$HOME/.ssh/aws-freebsd-us-east-1-primary}
+JUMP_HOST=${JUMP_HOST:-orla}
 CONF_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/bench-ec2
 
 conf_file() { echo "$CONF_DIR/$REGION.env"; }
@@ -235,6 +241,19 @@ case "$cmd" in
       --output table
     ;;
 
+  ssh)
+    IID=${2:?usage: bench.sh ssh <instance-id>}
+    read -r OS PRIV < <(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
+      --query 'Reservations[0].Instances[0].[Tags[?Key==`os`]|[0].Value,PrivateIpAddress]' --output text)
+    case "$OS" in
+      ubuntu) LOGIN=ubuntu ;;
+      freebsd) LOGIN=ec2-user ;;
+      *) echo "instance $IID has no bench os tag" >&2; exit 1 ;;
+    esac
+    if [ -z "$PRIV" ] || [ "$PRIV" = "None" ]; then echo "instance $IID has no private IP (not running?)" >&2; exit 1; fi
+    exec ssh -i "$SSH_KEY" -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
+    ;;
+
   terminate)
     TARGET=${2:?usage: bench.sh terminate <instance-id|all>}
     if [ "$TARGET" = "all" ]; then
@@ -254,8 +273,9 @@ case "$cmd" in
 usage:
   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
   ./bench.sh list                                        list bench instances
+  ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
   ./bench.sh terminate <instance-id|all>                 stop billing
-  ./bench.sh config                                      re-pick key pair and security group
+  ./bench.sh config                                     re-pick key pair and security group
 EOF
     exit 1
     ;;
