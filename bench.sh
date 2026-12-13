@@ -2,6 +2,7 @@
 # PeerTube runner benchmark boxes on EC2 spot.
 #
 #   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
+#   ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]    bootstrap a builder, save it as an AMI, terminate it
 #   ./bench.sh list                                        list bench instances
 #   ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
 #   ./bench.sh terminate <instance-id|all>                 stop billing
@@ -159,6 +160,136 @@ resolve_settings() {
   fi
 }
 
+# ---- AMIs ---------------------------------------------------------------------
+# `image` boots a builder from the stock image, lets its bootstrap finish, and saves it as an AMI
+# tagged purpose=peertube-bench-ami. `launch` offers those AMIs next to the stock image, matched on os and family.
+AMI_VAL=peertube-bench-ami
+
+os_login() {
+  case "$1" in
+    ubuntu) echo ubuntu ;;
+    freebsd) echo ec2-user ;;
+    *) echo "unknown OS: $1 (use ubuntu or freebsd)" >&2; return 1 ;;
+  esac
+}
+
+# Sets TYPE and ARCH. ARCH is the name FreeBSD and the Ubuntu SSM path use.
+set_family() {
+  case "$1" in
+    c6g) TYPE=c6g.2xlarge; ARCH=arm64 ;;
+    c7i) TYPE=c7i.2xlarge; ARCH=amd64 ;;
+    *) echo "unknown family: $1 (use c6g or c7i)" >&2; exit 1 ;;
+  esac
+}
+
+# Stock image id for OS at ARCH. Empty output if not found.
+stock_ami() {
+  case "$1" in
+    ubuntu)
+      aws ssm get-parameter --region "$REGION" \
+        --name "/aws/service/canonical/ubuntu/server/24.04/stable/current/$ARCH/hvm/ebs-gp3/ami-id" \
+        --query Parameter.Value --output text ;;
+    freebsd)
+      # Official FreeBSD publisher account. Newest 15.2 cloud-init UFS image for the arch.
+      aws ec2 describe-images --region "$REGION" --owners 782442783595 \
+        --filters "Name=name,Values=FreeBSD 15.2-RELEASE-$ARCH cloud-init UFS*" "Name=state,Values=available" \
+        --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text ;;
+    *) echo "unknown OS: $1 (use ubuntu or freebsd)" >&2; return 1 ;;
+  esac
+}
+
+# Bench AMIs for OS and FAM. Output: "ami-id<TAB>name<TAB>created".
+baked_amis() {
+  aws ec2 describe-images --region "$REGION" --owners self \
+    --filters "Name=tag:$TAG_KEY,Values=$AMI_VAL" "Name=tag:os,Values=$1" "Name=tag:family,Values=$2" \
+      "Name=state,Values=available" \
+    --query 'sort_by(Images,&CreationDate)[].[ImageId,Name,CreationDate]' --output text
+}
+
+# Sets AMI and USERDATA for launch. Stock image with its full bootstrap by default. With a terminal,
+# also offers the bench AMIs for this OS and FAM. Without one, uses stock.
+choose_ami() {
+  local stock=$1 id name created
+  local -a ids=() shown=()
+  while IFS=$'\t' read -r id name created; do
+    [ -n "$id" ] && ids+=("$id") && shown+=("$id  $name  (built $created)")
+  done < <(baked_amis "$OS" "$FAM")
+  AMI=$stock
+  USERDATA=$HERE/userdata-$OS.sh
+  [ "${#ids[@]}" -gt 0 ] || return 0
+  if [ ! -t 0 ]; then
+    echo "bench AMIs exist for $OS $FAM but there is no terminal to choose one; using stock image" >&2
+    return 0
+  fi
+  pick_one "boot AMI" "stock image + full bootstrap ($stock)" "${shown[@]}"
+  if [ "$PICK_INDEX" -gt 0 ]; then
+    AMI=${ids[$((PICK_INDEX - 1))]}
+    USERDATA=$HERE/userdata-baked.sh
+  fi
+}
+
+# ---- instances ----------------------------------------------------------------
+
+# Start one spot instance and wait until running. Sets IID, IP (public), PRIV (private).
+# args: OS FAM NAME AMI USERDATA_FILE. set_family must have run for FAM.
+run_spot() {
+  local os=$1 fam=$2 name=$3 ami=$4 userdata=$5 root_dev
+  root_dev=$(aws ec2 describe-images --region "$REGION" --image-ids "$ami" --query 'Images[0].RootDeviceName' --output text)
+
+  echo "launching $name: $TYPE spot, AMI $ami ($root_dev), ${VOLUME_GB} GiB gp3" >&2
+  echo "key pair $KEY_NAME, security group $SG_ID, subnet $SUBNET_ID" >&2
+  IID=$(aws ec2 run-instances --region "$REGION" \
+    --image-id "$ami" --instance-type "$TYPE" --count 1 \
+    --key-name "$KEY_NAME" \
+    --network-interfaces "DeviceIndex=0,SubnetId=$SUBNET_ID,Groups=$SG_ID,AssociatePublicIpAddress=true" \
+    --user-data "file://$userdata" \
+    --instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}' \
+    --instance-initiated-shutdown-behavior terminate \
+    --block-device-mappings "DeviceName=$root_dev,Ebs={VolumeSize=$VOLUME_GB,VolumeType=gp3,DeleteOnTermination=true}" \
+    --metadata-options 'HttpTokens=required' \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=$TAG_KEY,Value=$TAG_VAL},{Key=os,Value=$os},{Key=family,Value=$fam}]" \
+    --query 'Instances[0].InstanceId' --output text)
+
+  aws ec2 wait instance-running --region "$REGION" --instance-ids "$IID"
+  IP=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
+    --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+  PRIV=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
+    --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
+}
+
+# ssh to a bench box's private IP through JUMP_HOST, non-interactive. args: OS PRIV command...
+bench_ssh() {
+  local login
+  login=$(os_login "$1")
+  ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -o ConnectTimeout=20 -o ProxyJump="$JUMP_HOST" "$login@$2" "${@:3}"
+}
+
+# Wait for the bootstrap done marker on a builder. Polls every minute, gives up after 90 min.
+wait_ready() {
+  local n
+  echo "waiting for bootstrap on $2 (up to 90 min)" >&2
+  for n in $(seq 1 90); do
+    if bench_ssh "$1" "$2" 'test -f /var/log/bench-ready' </dev/null 2>/dev/null; then return 0; fi
+    sleep 60
+  done
+  return 1
+}
+
+# Wait until an AMI is available. Polls every 30 s, gives up after 90 min.
+wait_image() {
+  local st n
+  for n in $(seq 1 180); do
+    st=$(aws ec2 describe-images --region "$REGION" --image-ids "$1" --query 'Images[0].State' --output text)
+    case "$st" in
+      available) return 0 ;;
+      failed|invalid|deregistered) return 1 ;;
+    esac
+    sleep 30
+  done
+  return 1
+}
+
 cmd=${1:-}
 case "$cmd" in
   config)
@@ -176,62 +307,54 @@ case "$cmd" in
     FAM=${3:?usage: bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]}
     SUFFIX=${4:-}
     resolve_settings
+    set_family "$FAM"
 
-    case "$FAM" in
-      c6g) TYPE=c6g.2xlarge; ARCH=arm64 ;;
-      c7i) TYPE=c7i.2xlarge; ARCH=amd64 ;;
-      *) echo "unknown family: $FAM (use c6g or c7i)" >&2; exit 1 ;;
-    esac
+    STOCK=$(stock_ami "$OS")
+    if [ -z "$STOCK" ] || [ "$STOCK" = "None" ]; then echo "could not resolve stock AMI for $OS $ARCH" >&2; exit 1; fi
+    choose_ami "$STOCK"
 
-    case "$OS" in
-      ubuntu)
-        SSM=/aws/service/canonical/ubuntu/server/24.04/stable/current/$ARCH/hvm/ebs-gp3/ami-id
-        AMI=$(aws ssm get-parameter --region "$REGION" --name "$SSM" --query Parameter.Value --output text)
-        USERDATA=$HERE/userdata-ubuntu.sh
-        LOGIN=ubuntu
-        ;;
-      freebsd)
-        # Official FreeBSD publisher account. Newest 15.2 cloud-init UFS image for the arch.
-        AMI=$(aws ec2 describe-images --region "$REGION" --owners 782442783595 \
-          --filters "Name=name,Values=FreeBSD 15.2-RELEASE-$ARCH cloud-init UFS*" "Name=state,Values=available" \
-          --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
-        USERDATA=$HERE/userdata-freebsd.sh
-        LOGIN=ec2-user
-        ;;
-      *) echo "unknown OS: $OS (use ubuntu or freebsd)" >&2; exit 1 ;;
-    esac
-
-    if [ -z "$AMI" ] || [ "$AMI" = "None" ]; then echo "could not resolve AMI for $OS $ARCH" >&2; exit 1; fi
-    ROOT_DEV=$(aws ec2 describe-images --region "$REGION" --image-ids "$AMI" --query 'Images[0].RootDeviceName' --output text)
     NAME=bench-$OS-$FAM${SUFFIX:+-$SUFFIX}
-
-    SUBNET_ARG=()
-    [ -n "${SUBNET_ID:-}" ] && SUBNET_ARG=(--subnet-id "$SUBNET_ID")
-
-    echo "launching $NAME: $TYPE spot, AMI $AMI ($ROOT_DEV), ${VOLUME_GB} GiB gp3" >&2
-    echo "key pair $KEY_NAME, security group $SG_ID, subnet $SUBNET_ID" >&2
-    IID=$(aws ec2 run-instances --region "$REGION" \
-      --image-id "$AMI" --instance-type "$TYPE" --count 1 \
-      --key-name "$KEY_NAME" \
-      --network-interfaces "DeviceIndex=0,SubnetId=$SUBNET_ID,Groups=$SG_ID,AssociatePublicIpAddress=true" \
-      --user-data "file://$USERDATA" \
-      --instance-market-options 'MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}' \
-      --instance-initiated-shutdown-behavior terminate \
-      --block-device-mappings "DeviceName=$ROOT_DEV,Ebs={VolumeSize=$VOLUME_GB,VolumeType=gp3,DeleteOnTermination=true}" \
-      --metadata-options 'HttpTokens=required' \
-      --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$NAME},{Key=$TAG_KEY,Value=$TAG_VAL},{Key=os,Value=$OS},{Key=family,Value=$FAM}]" \
-      --query 'Instances[0].InstanceId' --output text)
-
-    aws ec2 wait instance-running --region "$REGION" --instance-ids "$IID"
-    IP=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
-      --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
-    PRIV=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
-      --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
+    run_spot "$OS" "$FAM" "$NAME" "$AMI" "$USERDATA"
+    LOGIN=$(os_login "$OS")
 
     echo "instance $IID  ($NAME)"
     echo "public IP $IP, private IP $PRIV"
     echo "ssh $LOGIN@$IP"
     echo "bootstrap log: ssh $LOGIN@$IP 'sudo tail -f /var/log/bench-bootstrap.log'   done marker: /var/log/bench-ready"
+    ;;
+
+  image)
+    OS=${2:?usage: bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]}
+    FAM=${3:?usage: bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]}
+    LABEL=${4:-base}
+    resolve_settings
+    set_family "$FAM"
+
+    STOCK=$(stock_ami "$OS")
+    if [ -z "$STOCK" ] || [ "$STOCK" = "None" ]; then echo "could not resolve stock AMI for $OS $ARCH" >&2; exit 1; fi
+    run_spot "$OS" "$FAM" "bench-$OS-$FAM-builder" "$STOCK" "$HERE/userdata-$OS.sh"
+
+    if ! wait_ready "$OS" "$PRIV"; then
+      echo "bootstrap on builder $IID did not finish in 90 min; left running. Inspect: ./bench.sh ssh $IID" >&2
+      exit 1
+    fi
+
+    # create-image reboots the builder by default, so the snapshot is consistent.
+    AMI_NAME="bench-$OS-$FAM-$LABEL-$(date -u +%Y%m%d%H%M)"
+    echo "bootstrap done; creating AMI $AMI_NAME from $IID" >&2
+    BAKED=$(aws ec2 create-image --region "$REGION" --instance-id "$IID" --name "$AMI_NAME" \
+      --description "PeerTube bench $OS $FAM, bootstrapped by bench.sh" \
+      --tag-specifications "ResourceType=image,Tags=[{Key=Name,Value=$AMI_NAME},{Key=$TAG_KEY,Value=$AMI_VAL},{Key=os,Value=$OS},{Key=family,Value=$FAM},{Key=builder,Value=$IID}]" \
+        "ResourceType=snapshot,Tags=[{Key=Name,Value=$AMI_NAME},{Key=$TAG_KEY,Value=$AMI_VAL}]" \
+      --query ImageId --output text)
+
+    if ! wait_image "$BAKED"; then
+      echo "AMI $BAKED did not become available; builder $IID left running" >&2
+      exit 1
+    fi
+    aws ec2 terminate-instances --region "$REGION" --instance-ids "$IID" >/dev/null
+    echo "AMI $BAKED ($AMI_NAME) ready. builder $IID terminated."
+    echo "the next launch of $OS $FAM offers this AMI."
     ;;
 
   list)
@@ -280,6 +403,7 @@ case "$cmd" in
     cat <<'EOF'
 usage:
   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
+  ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]    bootstrap a builder, save it as an AMI, terminate it
   ./bench.sh list                                        list bench instances
   ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
   ./bench.sh terminate <instance-id|all>                 stop billing

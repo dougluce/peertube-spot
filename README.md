@@ -55,7 +55,8 @@ export VOLUME_GB=60
 
 ./bench.sh launch ubuntu c7i [suffix]    # suffix is optional, added to the Name tag
 ./bench.sh config                        # re-pick key pair and security group
-./bench.sh list                          # status, IPs, launch times
+./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]   # bootstrap a builder, save it as an AMI, terminate the builder (30+ min)
+./bench.sh list                          # status, IPs, launch times, every state
 ./bench.sh ssh <id-or-unique-substring>  # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override)
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
@@ -81,6 +82,17 @@ Installed on both:
 - **whisper-ctranslate2 0.5.9:** the runner's default CPU transcription engine, in a venv at `/opt/whisper`. Symlinked to `/usr/local/bin/whisper-ctranslate2`.
 - **@peertube/peertube-runner 0.8.0:** installed globally with npm. This is the latest published version. The PeerTube repo's `packages/peertube-runner` is 0.7.0, so check which one you want.
 - **Default model:** `small`, pre-downloaded with a 1-second silent clip, using int8 on CPU. The Hugging Face cache is at `/opt/hf-cache` (`HF_HOME` is set in `/etc/profile.d/bench.sh` on Ubuntu and appended to `/etc/profile` on FreeBSD).
+
+## Bench AMIs
+
+`./bench.sh image` launches a builder from the stock image with the full bootstrap, waits for `bench-ready`, creates an AMI from it (create-image reboots the builder, so the snapshot is consistent), waits until the AMI is `available`, then terminates the builder. The AMI is tagged `purpose=peertube-bench-ami`, `os`, `family`, and `builder=<instance-id>`, with the name `bench-<os>-<family>-<label>-<UTC timestamp>`.
+
+On the next `launch` of the same OS and family, if a terminal is attached, the script lists the matching bench AMIs next to the stock image and asks which to boot. Choosing a bench AMI boots it with `userdata-baked.sh` instead of the full bootstrap. That script only re-applies the FreeBSD DNS fix and writes `bench-ready`. Without a terminal, launch uses stock.
+
+Notes:
+- A bench AMI keeps whatever the bootstrap did, so rebuild it after changing a bootstrap.
+- Builder and AMI are not in the spot pricing, but the AMI snapshot costs storage until deregistered.
+- Host SSH keys are copied from the builder into the AMI. Every box booted from one AMI shares those keys.
 
 ## After launch
 

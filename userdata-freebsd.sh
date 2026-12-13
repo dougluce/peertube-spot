@@ -71,7 +71,9 @@ ffmpeg -hide_banner -loglevel error -y -i "$media" -ar 16000 -ac 1 -c:a pcm_s16l
 jq '. + {language: .result.language}' "$out/$name.json" > "$out/$name.json.tmp"
 mv "$out/$name.json.tmp" "$out/$name.json"
 SHIM
-sed -i "s|__WHISPER_BIN__|$WHISPER_BIN|" /usr/local/bin/whisper-ctranslate2
+# No sed -i here: BSD sed needs an explicit suffix argument, so write through a temp file instead.
+sed "s|__WHISPER_BIN__|$WHISPER_BIN|" /usr/local/bin/whisper-ctranslate2 > /usr/local/bin/whisper-ctranslate2.tmp
+mv /usr/local/bin/whisper-ctranslate2.tmp /usr/local/bin/whisper-ctranslate2
 chmod 0755 /usr/local/bin/whisper-ctranslate2
 
 # 3. peertube-runner (pinned to the published release)
