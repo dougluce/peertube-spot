@@ -91,7 +91,7 @@ On the next `launch` of the same OS and family, if a terminal is attached, the s
 
 Notes:
 - A bench AMI keeps whatever the bootstrap did, so rebuild it after changing a bootstrap.
-- Builder and AMI are not in the spot pricing, but the AMI snapshot costs storage until deregistered.
+- The builder is a normal spot box and is billed until it terminates. The AMI snapshot bills storage until you deregister the AMI.
 - Host SSH keys are copied from the builder into the AMI. Every box booted from one AMI shares those keys.
 
 ## After launch
