@@ -27,7 +27,7 @@ retry() {
 
 # 1. Base packages + pkg ffmpeg (FreeBSD ports build ffmpeg with libx264/libx265 by default)
 retry pkg update -f
-retry pkg install -y ffmpeg node22 npm-node22 tmux whisper.cpp curl
+retry pkg install -y ffmpeg node22 npm-node22 tmux whisper.cpp curl jq
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 node --version
@@ -39,6 +39,41 @@ WHISPER_BIN=$(command -v whisper-cli || command -v whisper-cpp || true)
 [ -n "$WHISPER_BIN" ] || { echo "whisper.cpp binary not found after pkg install"; exit 1; }
 echo "whisper.cpp binary: $WHISPER_BIN"
 
+# peertube-runner only knows the engines openai-whisper and whisper-ctranslate2, and always spawns
+# "whisper-ctranslate2" with ctranslate2 arguments. Install a shim under that name that accepts those
+# arguments, runs whisper.cpp, and writes the files the runner reads (<name>.{txt,vtt,srt,json}, with top-level "language").
+# Not supported by the shim: --word_timestamps and --vad_filter (accepted and ignored).
+cat > /usr/local/bin/whisper-ctranslate2 <<'SHIM'
+#!/bin/sh
+# Stand-in for whisper-ctranslate2 (peertube-runner spawns this name). Runs whisper.cpp.
+set -eu
+WHISPER_BIN=__WHISPER_BIN__
+media=$1; shift
+model=small; lang=auto; out=.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model=$2; shift 2 ;;
+    --language) lang=$2; shift 2 ;;
+    --output_dir) out=$2; shift 2 ;;
+    --output_format) shift 2 ;;                     # always writes all formats
+    --word_timestamps|--vad_filter|--vad_min_silence_duration_ms) shift 2 ;;  # ignored
+    --model_directory) echo "whisper-ctranslate2 shim: --model_directory not supported" >&2; exit 2 ;;
+    *) echo "whisper-ctranslate2 shim: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+name=$(basename "$media"); name=${name%.*}
+model_path=/opt/whisper-cpp/models/ggml-$model.bin
+[ -s "$model_path" ] || { echo "whisper-ctranslate2 shim: no model $model_path" >&2; exit 2; }
+wav=$(mktemp /tmp/wsp.XXXXXX).wav
+trap 'rm -f "$wav"' EXIT
+ffmpeg -hide_banner -loglevel error -y -i "$media" -ar 16000 -ac 1 -c:a pcm_s16le "$wav"
+"$WHISPER_BIN" -m "$model_path" -f "$wav" -l "$lang" -of "$out/$name" -otxt -ovtt -osrt -oj >/dev/null
+jq '. + {language: .result.language}' "$out/$name.json" > "$out/$name.json.tmp"
+mv "$out/$name.json.tmp" "$out/$name.json"
+SHIM
+sed -i "s|__WHISPER_BIN__|$WHISPER_BIN|" /usr/local/bin/whisper-ctranslate2
+chmod 0755 /usr/local/bin/whisper-ctranslate2
+
 # 3. peertube-runner (pinned to the published release)
 npm install -g @peertube/peertube-runner@0.8.0
 command -v peertube-runner
@@ -49,6 +84,7 @@ MODEL=/opt/whisper-cpp/models/ggml-small.bin
 [ -s "$MODEL" ] || curl -fL --retry 5 -o "$MODEL" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 -y /opt/bench-work/silence.wav
 ffmpeg -hide_banner -loglevel error -y -i /opt/bench-work/silence.wav -ar 16000 -ac 1 -c:a pcm_s16le /opt/bench-work/silence16.wav
-"$WHISPER_BIN" -m "$MODEL" -f /opt/bench-work/silence16.wav -otxt -of /opt/bench-work/silence
+whisper-ctranslate2 /opt/bench-work/silence.wav --model small --word_timestamps True --vad_filter true --vad_min_silence_duration_ms 5000 --output_format all --output_dir /opt/bench-work
+test -s /opt/bench-work/silence.json && jq -e 'has("language")' /opt/bench-work/silence.json >/dev/null
 
 echo "bootstrap ok in $(( $(date +%s) - T0 ))s" > /var/log/bench-ready
