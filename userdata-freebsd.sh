@@ -27,26 +27,28 @@ retry() {
 
 # 1. Base packages + pkg ffmpeg (FreeBSD ports build ffmpeg with libx264/libx265 by default)
 retry pkg update -f
-retry pkg install -y ffmpeg node22 npm-node22 python311 tmux pkgconf
+retry pkg install -y ffmpeg node22 npm-node22 tmux whisper-cpp curl
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 node --version
 npm --version
 
-# 2. whisper-ctranslate2 in a venv. ctranslate2 and av have no FreeBSD wheels, so pip builds them from source.
-python3.11 -m venv /opt/whisper
-/opt/whisper/bin/pip install --upgrade pip
-/opt/whisper/bin/pip install whisper-ctranslate2==0.5.9
-ln -sf /opt/whisper/bin/whisper-ctranslate2 /usr/local/bin/whisper-ctranslate2
+# 2. whisper.cpp from pkg. Replaces whisper-ctranslate2: ctranslate2 has no FreeBSD build (pip "from versions: none").
+#    The binary name differs by release (whisper-cli or whisper-cpp), so find whichever exists.
+WHISPER_BIN=$(command -v whisper-cli || command -v whisper-cpp || true)
+[ -n "$WHISPER_BIN" ] || { echo "whisper.cpp binary not found after pkg install"; exit 1; }
+echo "whisper.cpp binary: $WHISPER_BIN"
 
 # 3. peertube-runner (pinned to the published release)
 npm install -g @peertube/peertube-runner@0.8.0
 command -v peertube-runner
 
-# 4. Pre-download the runner's default model ('small') with a 1 s silent clip
-mkdir -p /opt/hf-cache /opt/bench-work
+# 4. Fetch the 'small' ggml model and smoke-test with a 1 s silent clip
+mkdir -p /opt/whisper-cpp/models /opt/bench-work
+MODEL=/opt/whisper-cpp/models/ggml-small.bin
+[ -s "$MODEL" ] || curl -fL --retry 5 -o "$MODEL" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 -y /opt/bench-work/silence.wav
-whisper-ctranslate2 /opt/bench-work/silence.wav --model small --device cpu --compute_type int8 \
-  --output_dir /opt/bench-work --output_format txt
+ffmpeg -hide_banner -loglevel error -y -i /opt/bench-work/silence.wav -ar 16000 -ac 1 -c:a pcm_s16le /opt/bench-work/silence16.wav
+"$WHISPER_BIN" -m "$MODEL" -f /opt/bench-work/silence16.wav -otxt -of /opt/bench-work/silence
 
 echo "bootstrap ok in $(( $(date +%s) - T0 ))s" > /var/log/bench-ready
