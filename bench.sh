@@ -235,8 +235,9 @@ case "$cmd" in
     ;;
 
   list)
+    # every state, including shutting-down, stopped and terminated (EC2 keeps terminated ones about an hour)
     aws ec2 describe-instances --region "$REGION" \
-      --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+      --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" \
       --query 'Reservations[].Instances[].[InstanceId,Tags[?Key==`Name`]|[0].Value,InstanceType,State.Name,PublicIpAddress,PrivateIpAddress,LaunchTime]' \
       --output table
     ;;
