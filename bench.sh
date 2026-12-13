@@ -242,7 +242,14 @@ case "$cmd" in
     ;;
 
   ssh)
-    IID=${2:?usage: bench.sh ssh <instance-id>}
+    Q=${2:?usage: bench.sh ssh <instance-id or unique substring>}
+    MATCHES=$(aws ec2 describe-instances --region "$REGION" \
+      --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+      --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | grep -F -- "$Q" || true)
+    N=$(printf '%s\n' "$MATCHES" | grep -c . || true)
+    if [ "$N" -eq 0 ]; then echo "no bench instance ID contains '$Q'" >&2; exit 1; fi
+    if [ "$N" -gt 1 ]; then echo "'$Q' matches $N bench instances:" >&2; echo "$MATCHES" >&2; exit 1; fi
+    IID=$MATCHES
     read -r OS PRIV < <(aws ec2 describe-instances --region "$REGION" --instance-ids "$IID" \
       --query 'Reservations[0].Instances[0].[Tags[?Key==`os`]|[0].Value,PrivateIpAddress]' --output text)
     case "$OS" in
