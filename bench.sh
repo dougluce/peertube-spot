@@ -258,7 +258,7 @@ case "$cmd" in
       *) echo "instance $IID has no bench os tag" >&2; exit 1 ;;
     esac
     if [ -z "$PRIV" ] || [ "$PRIV" = "None" ]; then echo "instance $IID has no private IP (not running?)" >&2; exit 1; fi
-    exec ssh -i "$SSH_KEY" -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
+    exec ssh -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
     ;;
 
   terminate)
