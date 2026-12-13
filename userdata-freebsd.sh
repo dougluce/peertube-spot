@@ -89,4 +89,4 @@ ffmpeg -hide_banner -loglevel error -y -i /opt/bench-work/silence.wav -ar 16000 
 whisper-ctranslate2 /opt/bench-work/silence.wav --model small --word_timestamps True --vad_filter true --vad_min_silence_duration_ms 5000 --output_format all --output_dir /opt/bench-work
 test -s /opt/bench-work/silence.json && jq -e 'has("language")' /opt/bench-work/silence.json >/dev/null
 
-echo "bootstrap ok in $(( $(date +%s) - T0 ))s" > /var/log/bench-ready
+# (bench-ready is written by userdata-runner.sh, appended after this script)

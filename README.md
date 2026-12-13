@@ -89,8 +89,21 @@ Installed on both:
 
 On the next `launch` of the same OS and family, if a terminal is attached, the script lists the matching bench AMIs next to the stock image and asks which to boot. Choosing a bench AMI boots it with `userdata-baked.sh` instead of the full bootstrap. That script only re-applies the FreeBSD DNS fix and writes `bench-ready`. Without a terminal, launch uses stock.
 
+`image` pauses after the bootstrap finishes and prints the SSH command. Log in to add packages or config, then press Enter to create the AMI. Without a terminal it leaves the builder running and exits.
+
+Runner settings are per launch, not in the AMI. Set them as environment variables:
+
+```sh
+export RUNNER_TOKEN=<registration-token>        # from the PeerTube admin; no token = no registration
+export PEERTUBE_URL=https://vids-origin.horph.com   # default
+export RUNNER_NAME=<name>                          # default: the Name tag, e.g. bench-freebsd-c6g-demo
+./bench.sh launch freebsd c6g demo
+```
+
+They go into the instance's user-data, so they are readable from the instance metadata service and by anyone with `ec2:DescribeInstanceAttribute` on the box. Revoke the token in PeerTube when the bench is done. `RUNNER_TOKEN` may not contain `'`.
+
 Notes:
-- A bench AMI keeps whatever the bootstrap did, so rebuild it after changing a bootstrap.
+- A bench AMI keeps whatever the bootstrap and your customization did, so rebuild it after changing a bootstrap.
 - The builder is a normal spot box and is billed until it terminates. The AMI snapshot bills storage until you deregister the AMI.
 - Host SSH keys are copied from the builder into the AMI. Every box booted from one AMI shares those keys.
 
@@ -109,7 +122,7 @@ Notes:
    whisper-ctranslate2 --help | head -3
    peertube-runner --help
    ```
-3. Register the runner against your PeerTube instance. The bootstrap does not do this. Run `peertube-runner --help` for the exact subcommand and flags for version 0.8.0.
+3. The runner registers and runs on its own when launched with a token. Service: `peertube-runner` (systemd on Ubuntu, rc.d `peertube_runner` on FreeBSD), running `peertube-runner server` as the login user. Logs: `journalctl -u peertube-runner` on Ubuntu, `/var/log/peertube_runner.log` on FreeBSD. Without `RUNNER_TOKEN` nothing registers.
 4. Benchmark. Keep the box and its config identical across runs.
 5. Terminate when done: `./bench.sh terminate <instance-id>` or `./bench.sh terminate all`.
 

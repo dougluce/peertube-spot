@@ -231,6 +231,24 @@ choose_ami() {
 # ---- instances ----------------------------------------------------------------
 
 # Start one spot instance and wait until running. Sets IID, IP (public), PRIV (private).
+# Renders user-data to a temp file: shebang, per-launch runner values, base bootstrap, runner step.
+# args: base-script name token. PEERTUBE_URL and RUNNER_NAME env override the defaults.
+# Values go in single quotes, so they may not contain '.
+render_userdata() {
+  local base=$1 name=${RUNNER_NAME:-$2} token=$3 url=${PEERTUBE_URL:-https://vids-origin.horph.com} out v
+  for v in "$url" "$token" "$name"; do
+    case "$v" in *\'*) echo "runner values may not contain single quotes" >&2; return 1 ;; esac
+  done
+  out=$(mktemp)
+  {
+    head -n 1 "$base"
+    printf "BENCH_PEERTUBE_URL='%s'\nBENCH_RUNNER_TOKEN='%s'\nBENCH_RUNNER_NAME='%s'\n" "$url" "$token" "$name"
+    tail -n +2 "$base"
+    cat "$HERE/userdata-runner.sh"
+  } > "$out"
+  echo "$out"
+}
+
 # args: OS FAM NAME AMI USERDATA_FILE. set_family must have run for FAM.
 run_spot() {
   local os=$1 fam=$2 name=$3 ami=$4 userdata=$5 root_dev
@@ -314,7 +332,10 @@ case "$cmd" in
     choose_ami "$STOCK"
 
     NAME=bench-$OS-$FAM${SUFFIX:+-$SUFFIX}
-    run_spot "$OS" "$FAM" "$NAME" "$AMI" "$USERDATA"
+    [ -n "${RUNNER_TOKEN:-}" ] || echo "RUNNER_TOKEN not set: the runner will not register" >&2
+    RENDERED=$(render_userdata "$USERDATA" "$NAME" "${RUNNER_TOKEN:-}")
+    run_spot "$OS" "$FAM" "$NAME" "$AMI" "$RENDERED"
+    rm -f "$RENDERED"
     LOGIN=$(os_login "$OS")
 
     echo "instance $IID  ($NAME)"
@@ -332,13 +353,23 @@ case "$cmd" in
 
     STOCK=$(stock_ami "$OS")
     if [ -z "$STOCK" ] || [ "$STOCK" = "None" ]; then echo "could not resolve stock AMI for $OS $ARCH" >&2; exit 1; fi
-    run_spot "$OS" "$FAM" "bench-$OS-$FAM-builder" "$STOCK" "$HERE/userdata-$OS.sh"
+    RENDERED=$(render_userdata "$HERE/userdata-$OS.sh" "" "")
+    run_spot "$OS" "$FAM" "bench-$OS-$FAM-builder" "$STOCK" "$RENDERED"
+    rm -f "$RENDERED"
 
     if ! wait_ready "$OS" "$PRIV"; then
       echo "bootstrap on builder $IID did not finish in 90 min; left running. Inspect: ./bench.sh ssh $IID" >&2
       exit 1
     fi
 
+    # Pause so you can log in and add things (packages, configs) before the AMI is cut.
+    echo "builder $IID is ready. Log in and customize:" >&2
+    echo "  ssh $(os_login "$OS")@$IP   or   ./bench.sh ssh $IID" >&2
+    if [ ! -t 0 ]; then
+      echo "no terminal to confirm on; builder $IID left running. Create the AMI later with aws ec2 create-image --instance-id $IID" >&2
+      exit 1
+    fi
+    read -r -p "Press Enter to create the AMI (builder keeps running until then): " _ </dev/tty
     # create-image reboots the builder by default, so the snapshot is consistent.
     AMI_NAME="bench-$OS-$FAM-$LABEL-$(date -u +%Y%m%d%H%M)"
     echo "bootstrap done; creating AMI $AMI_NAME from $IID" >&2

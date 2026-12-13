@@ -36,4 +36,4 @@ ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 -y
 whisper-ctranslate2 /opt/bench-work/silence.wav --model small --device cpu --compute_type int8 \
   --output_dir /opt/bench-work --output_format txt
 
-echo "bootstrap ok in $(( $(date +%s) - T0 ))s" | tee /var/log/bench-ready
+# (bench-ready is written by userdata-runner.sh, appended after this script)
