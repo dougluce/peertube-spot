@@ -15,6 +15,11 @@ echo 'export HF_HOME=/opt/hf-cache' >> /etc/profile
 printf 'nameserver 169.254.169.253\n' > /etc/resolv.conf
 host pkg.freebsd.org >/dev/null || { echo "DNS check failed"; exit 1; }
 
+# 0b. sshd on 10666 (bench.sh SSH_PORT). Replace the Port line, so the first Port directive is ours.
+{ echo 'Port 10666'; grep -v '^Port ' /etc/ssh/sshd_config; } > /etc/ssh/sshd_config.new
+mv /etc/ssh/sshd_config.new /etc/ssh/sshd_config
+service sshd restart
+
 # retry: first boot can hold the pkg database lock (another pkg run), which fails the call. Retry instead.
 retry() {
   n=0

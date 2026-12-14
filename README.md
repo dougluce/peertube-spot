@@ -42,6 +42,13 @@ Why the subnet matters: without a default VPC, `RunInstances` fails with `VPCIdN
 
 The picker needs a terminal. In a script with no terminal, set the env vars instead.
 
+## SSH port
+
+Bench boxes run sshd on **TCP 10666**, not 22. Both bootstraps set it: FreeBSD in `sshd_config`, Ubuntu on the `ssh.socket` listener. `bench.sh` uses `SSH_PORT` (default 10666) everywhere it connects or prints an SSH command. Override with `SSH_PORT=<port>`.
+
+- The security group allows 10666 from `0.0.0.0/0`, so sshd is reachable from the internet on any box with a public IP. Auth is key-only (the FreeBSD and Ubuntu images default to that), but it is still an exposed sshd.
+- Boxes that were built or launched before this change still listen on 22 and do not match `SSH_PORT`. Rebuild the builder and AMI to get 10666.
+
 ## Usage
 
 ```sh
@@ -116,9 +123,9 @@ Notes:
 
 1. Wait for the bootstrap to finish:
    ```sh
-   ssh ubuntu@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'     # Ubuntu
-   ssh ec2-user@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'   # FreeBSD
-   ssh <user>@<public-ip> 'cat /var/log/bench-ready'
+   ssh -p 10666 ubuntu@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'     # Ubuntu
+   ssh -p 10666 ec2-user@<public-ip> 'sudo tail -f /var/log/bench-bootstrap.log'   # FreeBSD
+   ssh -p 10666 <user>@<public-ip> 'cat /var/log/bench-ready'
    ```
    Start timing benchmark jobs only after `bench-ready` exists. Bootstrap time is not part of the benchmark.
 2. Check the tools:

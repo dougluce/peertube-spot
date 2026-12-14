@@ -30,6 +30,7 @@ TAG_KEY=purpose
 TAG_VAL=peertube-bench
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/aws-freebsd-us-east-1-primary}
 JUMP_HOST=${JUMP_HOST:-orla}
+SSH_PORT=${SSH_PORT:-10666}   # sshd port on bench boxes (set by the bootstraps)
 CONF_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/bench-ec2
 
 conf_file() { echo "$CONF_DIR/$REGION.env"; }
@@ -279,7 +280,7 @@ run_spot() {
 bench_ssh() {
   local login
   login=$(os_login "$1")
-  ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+  ssh -i "$SSH_KEY" -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
     -o ConnectTimeout=20 -o ProxyJump="$JUMP_HOST" "$login@$2" "${@:3}"
 }
 
@@ -341,8 +342,8 @@ case "$cmd" in
 
     echo "instance $IID  ($NAME)"
     echo "public IP $IP, private IP $PRIV"
-    echo "ssh $LOGIN@$IP"
-    echo "bootstrap log: ssh $LOGIN@$IP 'sudo tail -f /var/log/bench-bootstrap.log'   done marker: /var/log/bench-ready"
+    echo "ssh -p $SSH_PORT $LOGIN@$IP"
+    echo "bootstrap log: ssh -p $SSH_PORT $LOGIN@$IP 'sudo tail -f /var/log/bench-bootstrap.log'   done marker: /var/log/bench-ready"
     ;;
 
   image)
@@ -365,7 +366,7 @@ case "$cmd" in
 
     # Pause so you can log in and add things (packages, configs) before the AMI is cut.
     echo "builder $IID is ready. Log in and customize:" >&2
-    echo "  ssh $(os_login "$OS")@$IP   or   ./bench.sh ssh $IID" >&2
+    echo "  ssh -p $SSH_PORT $(os_login "$OS")@$IP   or   ./bench.sh ssh $IID" >&2
     if [ ! -t 0 ]; then
       echo "no terminal to confirm on; builder $IID left running. Create the AMI later with aws ec2 create-image --instance-id $IID" >&2
       exit 1
@@ -424,7 +425,7 @@ case "$cmd" in
       *) echo "instance $IID has no bench os tag" >&2; exit 1 ;;
     esac
     if [ -z "$PRIV" ] || [ "$PRIV" = "None" ]; then echo "instance $IID has no private IP (not running?)" >&2; exit 1; fi
-    exec ssh -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
+    exec ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
     ;;
 
   terminate)
