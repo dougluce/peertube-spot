@@ -212,7 +212,7 @@ choose_ami() {
   local stock=$1 id name created
   local -a ids=() shown=()
   while IFS=$'\t' read -r id name created; do
-    [ -n "$id" ] && ids+=("$id") && shown+=("$id  $name  (built $created)")
+    [ -n "$id" ] && ids+=("$id") && shown+=("custom: $name ($id, built $created)")
   done < <(baked_amis "$OS" "$FAM")
   AMI=$stock
   USERDATA=$HERE/userdata-$OS.sh
@@ -221,7 +221,7 @@ choose_ami() {
     echo "bench AMIs exist for $OS $FAM but there is no terminal to choose one; using stock image" >&2
     return 0
   fi
-  pick_one "boot AMI" "stock image + full bootstrap ($stock)" "${shown[@]}"
+  pick_one "AMI" "default public $OS $ARCH AMI ($stock), full bootstrap" "${shown[@]}"
   if [ "$PICK_INDEX" -gt 0 ]; then
     AMI=${ids[$((PICK_INDEX - 1))]}
     USERDATA=$HERE/userdata-baked.sh
@@ -375,7 +375,7 @@ case "$cmd" in
     echo "bootstrap done; creating AMI $AMI_NAME from $IID" >&2
     BAKED=$(aws ec2 create-image --region "$REGION" --instance-id "$IID" --name "$AMI_NAME" \
       --description "PeerTube bench $OS $FAM, bootstrapped by bench.sh" \
-      --tag-specifications "ResourceType=image,Tags=[{Key=Name,Value=$AMI_NAME},{Key=$TAG_KEY,Value=$AMI_VAL},{Key=os,Value=$OS},{Key=family,Value=$FAM},{Key=builder,Value=$IID}]" \
+      --tag-specifications "ResourceType=image,Tags=[{Key=Name,Value=$AMI_NAME},{Key=$TAG_KEY,Value=$AMI_VAL},{Key=os,Value=$OS},{Key=family,Value=$FAM},{Key=builder,Value=$IID},{Key=label,Value=$LABEL},{Key=source-ami,Value=$STOCK}]" \
         "ResourceType=snapshot,Tags=[{Key=Name,Value=$AMI_NAME},{Key=$TAG_KEY,Value=$AMI_VAL}]" \
       --query ImageId --output text)
 
@@ -389,11 +389,21 @@ case "$cmd" in
     ;;
 
   list)
-    # every state, including shutting-down, stopped and terminated (EC2 keeps terminated ones about an hour)
-    aws ec2 describe-instances --region "$REGION" \
-      --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" \
-      --query 'Reservations[].Instances[].[InstanceId,Tags[?Key==`Name`]|[0].Value,InstanceType,State.Name,PublicIpAddress,PrivateIpAddress,LaunchTime]' \
-      --output table
+    # every state, including shutting-down, stopped and terminated (EC2 keeps terminated ones about an hour).
+    # IMAGE says whether the box runs a custom bench AMI (tagged purpose=peertube-bench-ami) or the default.
+    CUSTOM=$(aws ec2 describe-images --region "$REGION" --owners self \
+      --filters "Name=tag:$TAG_KEY,Values=$AMI_VAL" --query 'Images[].[ImageId,Name]' --output text)
+    {
+      printf 'ID\tNAME\tTYPE\tSTATE\tPUBLIC_IP\tPRIVATE_IP\tLAUNCHED\tIMAGE\n'
+      aws ec2 describe-instances --region "$REGION" \
+        --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" \
+        --query 'Reservations[].Instances[].[InstanceId,Tags[?Key==`Name`]|[0].Value,InstanceType,State.Name,PublicIpAddress,PrivateIpAddress,LaunchTime,ImageId]' \
+        --output text | while IFS=$'\t' read -r iid name type state pub priv launched img; do
+          cname=$(awk -F'\t' -v id="$img" '$1==id{print $2}' <<< "$CUSTOM")
+          if [ -n "$cname" ]; then kind="custom: $cname"; else kind="default ($img)"; fi
+          printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$iid" "$name" "$type" "$state" "$pub" "$priv" "$launched" "$kind"
+        done
+    } | column -t -s $'\t'
     ;;
 
   ssh)

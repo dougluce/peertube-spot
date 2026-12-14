@@ -56,7 +56,7 @@ export VOLUME_GB=60
 ./bench.sh launch ubuntu c7i [suffix]    # suffix is optional, added to the Name tag
 ./bench.sh config                        # re-pick key pair and security group
 ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]   # bootstrap a builder, save it as an AMI, terminate the builder (30+ min)
-./bench.sh list                          # status, IPs, launch times, every state
+./bench.sh list                          # status, IPs, launch times, every state, and IMAGE (custom: <name> or default (<ami-id>))
 ./bench.sh ssh <id-or-unique-substring>  # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override)
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
@@ -88,6 +88,8 @@ Installed on both:
 `./bench.sh image` launches a builder from the stock image with the full bootstrap, waits for `bench-ready`, creates an AMI from it (create-image reboots the builder, so the snapshot is consistent), waits until the AMI is `available`, then terminates the builder. The AMI is tagged `purpose=peertube-bench-ami`, `os`, `family`, and `builder=<instance-id>`, with the name `bench-<os>-<family>-<label>-<UTC timestamp>`.
 
 On the next `launch` of the same OS and family, if a terminal is attached, the script lists the matching bench AMIs next to the stock image and asks which to boot. Choosing a bench AMI boots it with `userdata-baked.sh` instead of the full bootstrap. That script only re-applies the FreeBSD DNS fix and writes `bench-ready`. Without a terminal, launch uses stock.
+
+`launch` checks for custom bench AMIs for the same OS and family. If there are any, it asks you to pick one or the default public AMI. Each AMI is tagged `purpose=peertube-bench-ami`, `os`, `family`, `builder`, `label` and `source-ami` (the public image it was built from).
 
 `image` pauses after the bootstrap finishes and prints the SSH command. Log in to add packages or config, then press Enter to create the AMI. Without a terminal it leaves the builder running and exits.
 
