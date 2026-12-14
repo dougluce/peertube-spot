@@ -56,6 +56,8 @@ export VOLUME_GB=60
 ./bench.sh launch ubuntu c7i [suffix]    # suffix is optional, added to the Name tag
 ./bench.sh config                        # re-pick key pair and security group
 ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]   # bootstrap a builder, save it as an AMI, terminate the builder (30+ min)
+./bench.sh amis                            # every bench AMI: id, name, state, os, family, created, label, source
+./bench.sh delete-ami <ami-id|all> [-y]   # deregister bench AMIs, then delete their snapshots. Asks first unless -y. Does not touch instances.
 ./bench.sh list                          # status, IPs, launch times, every state, and IMAGE (custom: <name> or default (<ami-id>))
 ./bench.sh ssh <id-or-unique-substring>  # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override)
 ./bench.sh terminate <instance-id>       # stop one box

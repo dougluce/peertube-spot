@@ -441,6 +441,46 @@ case "$cmd" in
     fi
     ;;
 
+  amis)
+    aws ec2 describe-images --region "$REGION" --owners self \
+      --filters "Name=tag:$TAG_KEY,Values=$AMI_VAL" \
+      --query 'sort_by(Images,&CreationDate)[].[ImageId,Name,State,Tags[?Key==`os`]|[0].Value,Tags[?Key==`family`]|[0].Value,CreationDate,Tags[?Key==`label`]|[0].Value,Tags[?Key==`source-ami`]|[0].Value]' \
+      --output table
+    ;;
+
+  delete-ami)
+    TARGET=${2:?usage: bench.sh delete-ami <ami-id|all> [-y]}
+    CONFIRM=${3:-}
+    # Only bench AMIs (purpose tag) are candidates. A single ID that is not one is refused.
+    if [ "$TARGET" = "all" ]; then
+      FILTER=()
+    else
+      FILTER=(--image-ids "$TARGET")
+    fi
+    # Rows: AMI id, name, snapshot ids (space-separated). Snapshots are listed per AMI.
+    ROWS=$(aws ec2 describe-images --region "$REGION" --owners self "${FILTER[@]}" \
+      --filters "Name=tag:$TAG_KEY,Values=$AMI_VAL" \
+      --query "Images[].[ImageId,Name,join(' ',BlockDeviceMappings[].Ebs.SnapshotId)]" --output text)
+    [ -z "$ROWS" ] && { echo "no matching bench AMI: $TARGET" >&2; exit 1; }
+    echo "AMIs to delete (deregistered, then their snapshots deleted):"
+    printf '%s\n' "$ROWS" | awk -F'\t' '{printf "  %s  %s  snapshots: %s\n", $1, $2, ($3==""?"none":$3)}'
+    if [ "$CONFIRM" != "-y" ]; then
+      [ -t 0 ] || { echo "no terminal to confirm; pass -y to delete without asking" >&2; exit 1; }
+      read -r -p "Type yes to delete these: " ANS
+      [ "$ANS" = "yes" ] || { echo "cancelled"; exit 1; }
+    fi
+    while IFS=$'\t' read -r AMI NAME SNAPS; do
+      if ! aws ec2 deregister-image --region "$REGION" --image-id "$AMI" >/dev/null; then
+        echo "failed to deregister $AMI; its snapshots are kept" >&2
+        continue
+      fi
+      echo "deregistered $AMI"
+      for S in $SNAPS; do
+        if aws ec2 delete-snapshot --region "$REGION" --snapshot-id "$S"; then echo "deleted snapshot $S"; else echo "failed to delete snapshot $S" >&2; fi
+      done
+    done <<< "$ROWS"
+    ;;
+
   *)
     cat <<'EOF'
 usage:
@@ -449,6 +489,8 @@ usage:
   ./bench.sh list                                        list bench instances
   ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
   ./bench.sh terminate <instance-id|all>                 stop billing
+  ./bench.sh amis                                        list bench AMIs, all states
+  ./bench.sh delete-ami <ami-id|all> [-y]               deregister bench AMIs and delete their snapshots
   ./bench.sh config                                     re-pick key pair and security group
 EOF
     exit 1
