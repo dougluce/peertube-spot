@@ -81,6 +81,7 @@ Installed on both:
 - **ffmpeg:** the distro build. Ubuntu 24.04 has ffmpeg 6.1 from apt. FreeBSD uses `pkg install ffmpeg`. The bootstrap checks that libx264 and libx265 are present and exits if not. This is the platform's standard build, not a custom-tuned one.
 - **Node.js 22 LTS:** from NodeSource on Ubuntu, from pkg (`node22`, `npm-node22`) on FreeBSD.
 - **tmux:** from apt on Ubuntu, from pkg on FreeBSD, for running long jobs in a detachable session.
+- **ripgrep:** from apt on Ubuntu, from pkg on FreeBSD (`rg`).
 - **whisper-ctranslate2 0.5.9:** the runner's default CPU transcription engine, in a venv at `/opt/whisper`. Symlinked to `/usr/local/bin/whisper-ctranslate2`.
 - **@peertube/peertube-runner 0.8.0:** installed globally with npm. This is the latest published version. The PeerTube repo's `packages/peertube-runner` is 0.7.0, so check which one you want.
 - **Default model:** `small`, pre-downloaded with a 1-second silent clip, using int8 on CPU. The Hugging Face cache is at `/opt/hf-cache` (`HF_HOME` is set in `/etc/profile.d/bench.sh` on Ubuntu and appended to `/etc/profile` on FreeBSD).
