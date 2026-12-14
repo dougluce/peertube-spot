@@ -324,6 +324,8 @@ case "$cmd" in
     OS=${2:?usage: bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]}
     FAM=${3:?usage: bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]}
     SUFFIX=${4:-}
+    # A launch must come up with a runner. Refuse before any prompt or AWS call if the token is missing.
+    [ -n "${RUNNER_TOKEN:-}" ] || { echo "RUNNER_TOKEN is required: launch needs it to start the runner. Set it and retry (no instance started)." >&2; exit 1; }
     resolve_settings
     set_family "$FAM"
 
@@ -332,7 +334,6 @@ case "$cmd" in
     choose_ami "$STOCK"
 
     NAME=bench-$OS-$FAM${SUFFIX:+-$SUFFIX}
-    [ -n "${RUNNER_TOKEN:-}" ] || echo "RUNNER_TOKEN not set: the runner will not register" >&2
     RENDERED=$(render_userdata "$USERDATA" "$NAME" "${RUNNER_TOKEN:-}")
     run_spot "$OS" "$FAM" "$NAME" "$AMI" "$RENDERED"
     rm -f "$RENDERED"

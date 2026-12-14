@@ -96,7 +96,7 @@ On the next `launch` of the same OS and family, if a terminal is attached, the s
 Runner settings are per launch, not in the AMI. Set them as environment variables:
 
 ```sh
-export RUNNER_TOKEN=<registration-token>        # from the PeerTube admin; no token = no registration
+export RUNNER_TOKEN=<registration-token>        # required for launch; launch refuses without it. The image builder does not need it.
 export PEERTUBE_URL=https://vids-origin.horph.com   # default
 export RUNNER_NAME=<name>                          # default: the Name tag, e.g. bench-freebsd-c6g-demo
 ./bench.sh launch freebsd c6g demo
@@ -124,7 +124,7 @@ Notes:
    whisper-ctranslate2 --help | head -3
    peertube-runner --help
    ```
-3. The runner registers and runs on its own when launched with a token. Service: `peertube-runner` (systemd on Ubuntu, rc.d `peertube_runner` on FreeBSD), running `peertube-runner server` as the login user. Logs: `journalctl -u peertube-runner` on Ubuntu, `/var/log/peertube_runner.log` on FreeBSD. Without `RUNNER_TOKEN` nothing registers.
+3. The runner registers and runs on its own when launched with a token. Service: `peertube-runner` (systemd on Ubuntu, rc.d `peertube_runner` on FreeBSD), running `peertube-runner server` as the login user. Logs: `journalctl -u peertube-runner` on Ubuntu, `/var/log/peertube_runner.log` on FreeBSD. `launch` refuses to start without `RUNNER_TOKEN`.
 4. Benchmark. Keep the box and its config identical across runs.
 5. Terminate when done: `./bench.sh terminate <instance-id>` or `./bench.sh terminate all`.
 
