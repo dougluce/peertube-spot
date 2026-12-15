@@ -57,15 +57,16 @@ RC
   fi
 
   # 2. Register once per URL, while the server is up. A rerun or a second boot skips it.
-  if ! HOME=$RUN_HOME "$PR" list-registered 2>/dev/null | grep -qF "$BENCH_PEERTUBE_URL"; then
+  # Run as the login user, not root: root-run register created ~/.local/share root-owned, so the
+  # server (as the login user) could not create its socket and exited.
+  export RUN_HOME PR BENCH_PEERTUBE_URL BENCH_RUNNER_TOKEN BENCH_RUNNER_NAME
+  if ! su -m "$RUN_USER" -c 'HOME="$RUN_HOME" "$PR" list-registered' 2>/dev/null | grep -qF "$BENCH_PEERTUBE_URL"; then
     n=0
-    until HOME=$RUN_HOME "$PR" register --url "$BENCH_PEERTUBE_URL" \
-        --registration-token "$BENCH_RUNNER_TOKEN" --runner-name "$BENCH_RUNNER_NAME"; do
+    until su -m "$RUN_USER" -c 'HOME="$RUN_HOME" "$PR" register --url "$BENCH_PEERTUBE_URL" --registration-token "$BENCH_RUNNER_TOKEN" --runner-name "$BENCH_RUNNER_NAME"'; do
       n=$((n + 1))
       [ "$n" -ge 20 ] && { echo "runner register gave up after $n tries"; break; }
       sleep 30
     done
-    chown -R "$RUN_USER" "$RUN_HOME/.config/peertube-runner-nodejs" 2>/dev/null
   fi
 
   # 3. Restart so the server loads the registration.
