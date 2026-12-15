@@ -10,11 +10,15 @@ echo 'export HF_HOME=/opt/hf-cache' > /etc/profile.d/bench.sh
 
 # 1. Base packages + distro ffmpeg (Ubuntu builds include libx264/libx265 and NEON/AVX2 paths for the host arch)
 apt-get update
-# sshd on 10666 (bench.sh SSH_PORT). On 24.04 ssh.socket owns the listener, so change the socket.
-mkdir -p /etc/systemd/system/ssh.socket.d
-printf '[Socket]\nListenStream=\nListenStream=10666\n' > /etc/systemd/system/ssh.socket.d/port.conf
-systemctl daemon-reload
-systemctl restart ssh.socket
+# sshd on 10666 (bench.sh SSH_PORT). Drop-in config, and run sshd as a plain service: the default
+# ssh.socket (socket activation) is disabled, because its ListenStream override left nothing listening.
+printf 'Port 10666\n' > /etc/ssh/sshd_config.d/10-bench-port.conf
+sshd -t
+systemctl disable --now ssh.socket
+systemctl enable ssh.service
+systemctl restart ssh.service
+sshd -T | grep -qx 'port 10666' || { echo "sshd not configured for port 10666"; exit 1; }
+ss -ltn | grep -q ':10666 ' || { echo "sshd not listening on 10666"; exit 1; }
 apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl tmux ripgrep zsh
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
