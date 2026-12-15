@@ -13,6 +13,7 @@ apt-get update
 # sshd on 10666 (bench.sh SSH_PORT). Drop-in config, and run sshd as a plain service: the default
 # ssh.socket (socket activation) is disabled, because its ListenStream override left nothing listening.
 printf 'Port 10666\n' > /etc/ssh/sshd_config.d/10-bench-port.conf
+mkdir -p /run/sshd   # sshd -t needs the privilege separation dir; systemd creates it only when ssh.service starts
 sshd -t
 systemctl disable --now ssh.socket
 systemctl enable ssh.service
