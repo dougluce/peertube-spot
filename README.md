@@ -120,6 +120,12 @@ Things Doug likes to add to his hosts:
       ln -s "$rcfile" "${ZDOTDIR:-$HOME}/.${rcfile:t}"
     done
 
+- Powerlevel10K:
+
+    Replace 'sorin' with 'powerlevel10k' in `zstyle :prezto:module:prompt theme` in ~/.zpreztorc.
+
+ Then run zsh and answer the prompts.
+
 - https://github.com/bbatsov/prelude ::
 
     curl -L https://github.com/bbatsov/prelude/raw/master/utils/installer.sh | sh

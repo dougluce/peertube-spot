@@ -18,8 +18,11 @@ sshd -t
 systemctl disable --now ssh.socket
 systemctl enable ssh.service
 systemctl restart ssh.service
-sshd -T | grep -qx 'port 10666' || { echo "sshd not configured for port 10666"; exit 1; }
-ss -ltn | grep -q ':10666 ' || { echo "sshd not listening on 10666"; exit 1; }
+# No "cmd | grep -q": under pipefail, grep exiting early can SIGPIPE the writer and fail the check.
+sshd -T > /tmp/sshd-effective.txt
+grep -qx 'port 10666' /tmp/sshd-effective.txt || { echo "sshd not configured for port 10666"; exit 1; }
+ss -ltn > /tmp/ss-listen.txt
+grep -q ':10666 ' /tmp/ss-listen.txt || { echo "sshd not listening on 10666"; exit 1; }
 apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl tmux ripgrep zsh
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
