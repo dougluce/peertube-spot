@@ -106,7 +106,8 @@ On the next `launch` of the same OS and family, if a terminal is attached, the s
 
 Things Doug likes to add to his hosts:
 
-- Default zsh for the user
+- Default zsh for the user:
+    freebsd: sudo chsh ec2-user
 
 - Build custom emacs on Ubuntu: https://gist.github.com/shanbhardwaj/866f20e98303379ca8bfbe2f0c5b7a87
 
