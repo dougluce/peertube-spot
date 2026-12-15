@@ -12,19 +12,9 @@ if [ -n "${BENCH_RUNNER_TOKEN:-}" ]; then
   RUN_HOME=$(eval echo "~$RUN_USER")
   PR=$(command -v peertube-runner)
 
-  # Register once per URL. A rerun or a second boot skips it.
-  if ! HOME=$RUN_HOME "$PR" list-registered 2>/dev/null | grep -qF "$BENCH_PEERTUBE_URL"; then
-    n=0
-    until HOME=$RUN_HOME "$PR" register --url "$BENCH_PEERTUBE_URL" \
-        --registration-token "$BENCH_RUNNER_TOKEN" --runner-name "$BENCH_RUNNER_NAME"; do
-      n=$((n + 1))
-      [ "$n" -ge 20 ] && { echo "runner register gave up after $n tries"; break; }
-      sleep 30
-    done
-    chown -R "$RUN_USER" "$RUN_HOME/.config/peertube-runner-nodejs" 2>/dev/null
-  fi
-
-  # Run as a service under the login user. systemd on Ubuntu, rc.d on FreeBSD.
+  # 1. Start the server first. `register` talks to the running server over a local socket
+  #    (~/.local/share/peertube-runner-nodejs/default/peertube-runner.sock), so it fails with ENOENT without it.
+  #    systemd on Ubuntu, rc.d on FreeBSD.
   if [ "$(uname -s)" = Linux ]; then
     cat > /etc/systemd/system/peertube-runner.service <<UNIT
 [Unit]
@@ -64,6 +54,25 @@ RC
     chmod 0555 /usr/local/etc/rc.d/peertube_runner
     sysrc peertube_runner_enable=YES
     service peertube_runner restart || service peertube_runner start
+  fi
+
+  # 2. Register once per URL, while the server is up. A rerun or a second boot skips it.
+  if ! HOME=$RUN_HOME "$PR" list-registered 2>/dev/null | grep -qF "$BENCH_PEERTUBE_URL"; then
+    n=0
+    until HOME=$RUN_HOME "$PR" register --url "$BENCH_PEERTUBE_URL" \
+        --registration-token "$BENCH_RUNNER_TOKEN" --runner-name "$BENCH_RUNNER_NAME"; do
+      n=$((n + 1))
+      [ "$n" -ge 20 ] && { echo "runner register gave up after $n tries"; break; }
+      sleep 30
+    done
+    chown -R "$RUN_USER" "$RUN_HOME/.config/peertube-runner-nodejs" 2>/dev/null
+  fi
+
+  # 3. Restart so the server loads the registration.
+  if [ "$(uname -s)" = Linux ]; then
+    systemctl restart peertube-runner
+  else
+    service peertube_runner restart
   fi
 fi
 

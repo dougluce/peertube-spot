@@ -32,7 +32,7 @@ retry() {
 
 # 1. Base packages + pkg ffmpeg (FreeBSD ports build ffmpeg with libx264/libx265 by default)
 retry pkg update -f
-retry pkg install -y ffmpeg node22 npm-node22 tmux whisper.cpp curl jq emacs-nox git ripgrep
+retry pkg install -y ffmpeg node22 npm-node22 tmux whisper.cpp curl jq emacs-nox git ripgrep zsh
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 node --version

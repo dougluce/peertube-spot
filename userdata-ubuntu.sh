@@ -15,7 +15,7 @@ mkdir -p /etc/systemd/system/ssh.socket.d
 printf '[Socket]\nListenStream=\nListenStream=10666\n' > /etc/systemd/system/ssh.socket.d/port.conf
 systemctl daemon-reload
 systemctl restart ssh.socket
-apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl tmux emacs-nox ripgrep
+apt-get install -y ffmpeg python3-venv python3-pip ca-certificates curl tmux ripgrep zsh
 ffmpeg -hide_banner -version | head -1
 ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265' || { echo "ffmpeg lacks libx264"; exit 1; }
 

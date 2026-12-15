@@ -88,6 +88,7 @@ Installed on both:
 - **ffmpeg:** the distro build. Ubuntu 24.04 has ffmpeg 6.1 from apt. FreeBSD uses `pkg install ffmpeg`. The bootstrap checks that libx264 and libx265 are present and exits if not. This is the platform's standard build, not a custom-tuned one.
 - **Node.js 22 LTS:** from NodeSource on Ubuntu, from pkg (`node22`, `npm-node22`) on FreeBSD.
 - **tmux:** from apt on Ubuntu, from pkg on FreeBSD, for running long jobs in a detachable session.
+- **zsh:** from apt on Ubuntu, from pkg on FreeBSD.
 - **ripgrep:** from apt on Ubuntu, from pkg on FreeBSD (`rg`).
 - **whisper-ctranslate2 0.5.9:** the runner's default CPU transcription engine, in a venv at `/opt/whisper`. Symlinked to `/usr/local/bin/whisper-ctranslate2`.
 - **@peertube/peertube-runner 0.8.0:** installed globally with npm. This is the latest published version. The PeerTube repo's `packages/peertube-runner` is 0.7.0, so check which one you want.
@@ -102,6 +103,27 @@ On the next `launch` of the same OS and family, if a terminal is attached, the s
 `launch` checks for custom bench AMIs for the same OS and family. If there are any, it asks you to pick one or the default public AMI. Each AMI is tagged `purpose=peertube-bench-ami`, `os`, `family`, `builder`, `label` and `source-ami` (the public image it was built from).
 
 `image` pauses after the bootstrap finishes and prints the SSH command. Log in to add packages or config, then press Enter to create the AMI. Without a terminal it leaves the builder running and exits.
+
+Things Doug likes to add to his hosts:
+
+- Default zsh for the user
+
+- Build custom emacs on Ubuntu: https://gist.github.com/shanbhardwaj/866f20e98303379ca8bfbe2f0c5b7a87
+
+- https://github.com/sorin-ionescu/prezto ::
+
+    git clone --recursive https://github.com/sorin-ionescu/prezto.git "${ZDOTDIR:-$HOME}/.zprezto"
+
+    setopt EXTENDED_GLOB
+    for rcfile in "${ZDOTDIR:-$HOME}"/.zprezto/runcoms/^README.md(.N); do
+      ln -s "$rcfile" "${ZDOTDIR:-$HOME}/.${rcfile:t}"
+    done
+
+- https://github.com/bbatsov/prelude ::
+
+    curl -L https://github.com/bbatsov/prelude/raw/master/utils/installer.sh | sh
+
+(Then do `command emacs` to pre-compile everything)
 
 Runner settings are per launch, not in the AMI. Set them as environment variables:
 
