@@ -4,7 +4,7 @@
 #   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
 #   ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]    bootstrap a builder, save it as an AMI, terminate it
 #   ./bench.sh list                                        list bench instances
-#   ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
+#   ./bench.sh ssh [-v] <instance-id>                      shell on a bench box via ProxyJump (-v also prints the ssh command)
 #   ./bench.sh terminate <instance-id|all>                 stop billing
 #   ./bench.sh config                                      re-pick key pair and security group
 #
@@ -409,7 +409,15 @@ case "$cmd" in
     ;;
 
   ssh)
-    Q=${2:?usage: bench.sh ssh <instance-id or unique substring>}
+    VERBOSE=
+    Q=
+    for a in "${@:2}"; do
+      case "$a" in
+        -v) VERBOSE=1 ;;
+        *) Q=$a ;;
+      esac
+    done
+    [ -n "$Q" ] || { echo "usage: bench.sh ssh [-v] <instance-id or unique substring>" >&2; exit 1; }
     MATCHES=$(aws ec2 describe-instances --region "$REGION" \
       --filters "Name=tag:$TAG_KEY,Values=$TAG_VAL" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
       --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | grep -F -- "$Q" || true)
@@ -425,7 +433,10 @@ case "$cmd" in
       *) echo "instance $IID has no bench os tag" >&2; exit 1 ;;
     esac
     if [ -z "$PRIV" ] || [ "$PRIV" = "None" ]; then echo "instance $IID has no private IP (not running?)" >&2; exit 1; fi
-    exec ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV"
+    SSH_CMD=(ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new -o ProxyJump="$JUMP_HOST" "$LOGIN@$PRIV")
+    # -v: print the exact command with shell quoting, so it can be pasted to reach the host.
+    if [ -n "$VERBOSE" ]; then printf '%q ' "${SSH_CMD[@]}"; echo; fi
+    exec "${SSH_CMD[@]}"
     ;;
 
   terminate)
@@ -488,7 +499,7 @@ usage:
   ./bench.sh launch <ubuntu|freebsd> <c6g|c7i> [suffix]  start one spot instance
   ./bench.sh image <ubuntu|freebsd> <c6g|c7i> [label]    bootstrap a builder, save it as an AMI, terminate it
   ./bench.sh list                                        list bench instances
-  ./bench.sh ssh <instance-id>                           shell on a bench box via ProxyJump
+  ./bench.sh ssh [-v] <instance-id>                      shell on a bench box via ProxyJump (-v also prints the ssh command)
   ./bench.sh terminate <instance-id|all>                 stop billing
   ./bench.sh amis                                        list bench AMIs, all states
   ./bench.sh delete-ami <ami-id|all> [-y]               deregister bench AMIs and delete their snapshots
