@@ -8,6 +8,8 @@
 #   ./bench.sh terminate <instance-id|all>                 stop billing
 #   ./bench.sh config                                      re-pick key pair and security group
 #   ./bench.sh bill [--all] [today|<days>]                 spend per day and by usage type (--all: untagged SpotUsage)
+#   ./bench.sh history [today|<days>|<start> [<end>]]     bench boxes launched in the range: launch, end, how it ended
+#   ./bench.sh queue [days]                               runner queue on PEERTUBE_URL: states, active jobs, recent errors, per runner and type (needs PEERTUBE_ADMIN_TOKEN)
 #
 # ssh uses SSH_KEY (default ~/.ssh/aws-freebsd-us-east-1-primary) and JUMP_HOST (default orla),
 # and connects to the private IP.
@@ -539,6 +541,137 @@ case "$cmd" in
     fi
     ;;
 
+  history)
+    # Bench boxes launched in a date range, from CloudTrail (keeps 90 days; describe-instances forgets terminated boxes after ~1 h).
+    # Needs jq.
+    command -v jq >/dev/null || { echo "history needs jq (brew install jq)" >&2; exit 1; }
+    hist_usage() { echo "usage: bench.sh history [today|<days>|<start YYYY-MM-DD> [<end YYYY-MM-DD>]]" >&2; exit 1; }
+    ud() {  # $1: signed offset in days from today (+0, -6), UTC
+      if date -v-1d +%F >/dev/null 2>&1; then date -u -v"$1"d +%F; else date -u -d "$1 days" +%F; fi
+    }
+    isdate() {  # $1: YYYY-MM-DD that is a real date
+      [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+      [ "$(date -u -j -f %F "$1" +%F 2>/dev/null || date -u -d "$1" +%F 2>/dev/null)" = "$1" ]
+    }
+    ARG=${2:-today}
+    if [ "$ARG" = today ]; then
+      START=$(ud +0); END=$START
+    elif [[ "$ARG" =~ ^[0-9]+$ ]] && [ "$ARG" -ge 1 ]; then
+      START=$(ud "-$((ARG - 1))"); END=$(ud +0)
+    elif isdate "$ARG"; then
+      START=$ARG; END=${3:-$(ud +0)}
+      isdate "$END" || hist_usage
+    else
+      hist_usage
+    fi
+    [[ "$END" < "$START" ]] && { echo "end date $END is before start date $START" >&2; exit 1; }
+    NEXT=$(date -u -j -v+1d -f %F "$END" +%F 2>/dev/null || date -u -d "$END + 1 day" +%F)
+    CT_START="${START}T00:00:00Z"; CT_END="${NEXT}T00:00:00Z"
+
+    # All CloudTrail events named $1 in the window, one JSON object per line, following pagination.
+    ct_events() {
+      local tok="" out
+      while :; do
+        out=$(aws cloudtrail lookup-events --region "$REGION" --start-time "$CT_START" --end-time "$CT_END" \
+              --lookup-attributes AttributeKey=EventName,AttributeValue="$1" --max-results 50 \
+              ${tok:+--next-token "$tok"} --output json) || return 1
+        printf '%s' "$out" | jq -c '.Events[].CloudTrailEvent | fromjson'
+        tok=$(printf '%s' "$out" | jq -r '.NextToken // empty')
+        [ -z "$tok" ] && break
+      done
+    }
+    RUNS=$(ct_events RunInstances) || exit 1
+    TERMS=$(ct_events TerminateInstances) || exit 1
+    EVICTS=$(ct_events BidEvictedEvent) || exit 1
+
+    # L: id, type, launch time (bench-tagged, succeeded).  E: id, terminate time.  T: spot-reclaim time (no instance id).
+    LAUNCHES=$(printf '%s\n' "$RUNS" | jq -r --arg tag "$TAG_VAL" '
+      select(.errorCode == null and ([.requestParameters.tagSpecificationSet.items[]?.tags[]? | select(.key == "purpose" and .value == $tag)] | length > 0))
+      | .eventTime as $t | (.responseElements.instancesSet.items // [])[] | ["L", .instanceId, .instanceType, $t] | @tsv')
+    ENDS=$(printf '%s\n' "$TERMS" | jq -r 'select(.errorCode == null) | .eventTime as $t | (.requestParameters.instancesSet.items // [])[] | ["E", .instanceId, $t] | @tsv')
+    RECLAIMS=$(printf '%s\n' "$EVICTS" | jq -r '.eventTime')
+
+    # Launches with no terminate record: ask EC2 for their state (describe-instances fails on forgotten IDs, so per ID).
+    OPEN_IDS=$(printf '%s\n' "$LAUNCHES" | awk -F'\t' '$1 == "L" {print $2}' | while read -r id; do
+      grep -q "^E"$'\t'"$id"$'\t' <<< "$ENDS" || echo "$id"
+    done)
+    STATES=$(for id in $OPEN_IDS; do
+      st=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$id" --query 'Reservations[].Instances[].State.Name' --output text 2>/dev/null)
+      printf 'S\t%s\t%s\n' "$id" "${st:-gone}"
+    done)
+
+    echo "bench instances launched $START to $END (UTC; CloudTrail, end-of-day inclusive)"
+    echo
+    if [ -z "$LAUNCHES" ]; then
+      echo "  no bench launches in this period"
+    else
+      { printf '%s\n' "$LAUNCHES"; printf '%s\n' "$ENDS"; printf '%s\n' "$STATES"; } | awk -F'\t' '
+        function fmt(t) { sub(/T/, " ", t); sub(/Z$/, "", t); return t }
+        $1 == "L" { n++; id[n] = $2; typ[n] = $3; launch[n] = fmt($4) }
+        $1 == "E" { endt[$2] = fmt($3) }
+        $1 == "S" { state[$2] = $3 }
+        END {
+          printf "%-19s  %-19s  %-19s  %-12s  %s\n", "LAUNCHED", "ENDED", "INSTANCE", "TYPE", "HOW"
+          for (i = 1; i <= n; i++) {
+            if (id[i] in endt) { e = endt[id[i]]; how = "terminated (API)" }
+            else {
+              s = state[id[i]]; e = "-"; how = s
+              if (s != "running" && s != "pending" && s != "stopping" && s != "stopped") { e = "?"; how = "ended, no API terminate (spot reclaim?)" }
+            }
+            printf "%-19s  %-19s  %-19s  %-12s  %s\n", launch[i], e, id[i], typ[i], how
+          }
+        }' | { read -r hdr; echo "$hdr"; sort; }
+    fi
+    if [ -n "$RECLAIMS" ]; then
+      echo
+      echo "spot reclaim events (CloudTrail BidEvictedEvent; does not name the instance):"
+      printf '%s\n' "$RECLAIMS" | sort | sed 's/^/  /; s/T/ /; s/Z$//'
+    fi
+    ;;
+
+  queue)
+    command -v jq >/dev/null || { echo "queue needs jq (brew install jq)" >&2; exit 1; }
+    QDAYS=${2:-7}
+    case "$QDAYS" in ''|*[!0-9]*|0) echo "usage: bench.sh queue [days]   (default 7: error window)" >&2; exit 1 ;; esac
+    [ -n "${PEERTUBE_ADMIN_TOKEN:-}" ] || { echo "queue needs PEERTUBE_ADMIN_TOKEN (admin or moderator access token)" >&2; exit 1; }
+    QURL=${PEERTUBE_URL:-https://vids-origin.horph.com}
+    QDIR=$(mktemp -d); trap 'rm -rf "$QDIR"' EXIT
+    export PEERTUBE_ADMIN_TOKEN QURL QDIR
+    # Server has no state filter and caps pages at 100, so read every job, 4 pages at a time.
+    TOTAL=$(curl -sS -m 60 -H "Authorization: Bearer $PEERTUBE_ADMIN_TOKEN" "$QURL/api/v1/runners/jobs?count=1&sort=createdAt" | jq -r '.total') \
+      || { echo "queue: request failed (check PEERTUBE_ADMIN_TOKEN and PEERTUBE_URL)" >&2; exit 1; }
+    seq 0 100 $((TOTAL - 1)) | xargs -P 4 -I{} sh -c \
+      'curl -sS -m 60 -H "Authorization: Bearer $PEERTUBE_ADMIN_TOKEN" "$QURL/api/v1/runners/jobs?count=100&start=$1&sort=createdAt" -o "$QDIR/p$1.json"' _ {} \
+      || { echo "queue: page fetch failed" >&2; exit 1; }
+    jq -e -s '[.[].data] | add' "$QDIR"/p*.json >/dev/null 2>&1 || { echo "queue: bad response from $QURL" >&2; exit 1; }
+    echo "runner queue on $QURL: $TOTAL jobs in total (read $(jq -s '[.[].data[]]|length' "$QDIR"/p*.json))"
+    echo
+    echo "by state:"
+    jq -s -r '[.[].data[]] | group_by(.state.label) | sort_by(-length)[] | "  \(length)\t\(.[0].state.label)"' "$QDIR"/p*.json
+    echo
+    echo "active (pending, waiting, processing):"
+    jq -s -r '[.[].data[] | select(.state.label=="Pending" or .state.label=="Waiting for parent" or .state.label=="Processing")]
+      | if length == 0 then "  none" else .[] | "  \(.state.label)\t\(.type)\trunner=\(.runner.name // "-")\tcreated=\(.createdAt)" end' "$QDIR"/p*.json
+    echo
+    echo "errors in the last $QDAYS day(s), by type and message (top 8):"
+    jq -s -r --arg since "$(date -u -v-"${QDAYS}"d +%FT%T 2>/dev/null || date -u -d "$QDAYS days ago" +%FT%T)" '
+      [.[].data[] | select(.state.label=="Errored" and .updatedAt >= $since)]
+      | group_by(.type + " | " + ((.error // "-") | tostring | .[0:90]))
+      | if length == 0 then "  none" else sort_by(-length)[:8][] | "  \(length)\t\(.[0].type)\t\((.[0].error // "-") | tostring | .[0:90])" end' "$QDIR"/p*.json
+    echo
+    echo "by runner (completed / errored, all time):"
+    jq -s -r '[.[].data[] | select(.state.label=="Completed" or .state.label=="Errored")]
+      | group_by(.runner.name // "(removed)")[] | "  \(.[0].runner.name // "(removed)")\tcompleted=\([.[]|select(.state.label=="Completed")]|length)\terrored=\([.[]|select(.state.label=="Errored")]|length)"' "$QDIR"/p*.json
+    echo
+    echo "by type (all time; median run and queue wait for completed jobs):"
+    jq -s -r '
+      def t: .[0:19] + "Z" | fromdateiso8601;
+      def med: sort | .[(length / 2 | floor)];
+      [.[].data[]] | group_by(.type)[] as $g
+      | ([$g[] | select(.state.label=="Completed" and .startedAt and .finishedAt)]) as $c
+      | "  \($g[0].type)\tjobs=\($g|length)\tcompleted=\($c|length)\tmedian_run=\(if ($c|length)>0 then ($c|map((.finishedAt|t)-(.startedAt|t))|med|tostring) else "-" end)s\tmedian_wait=\(if ($c|length)>0 then ($c|map((.startedAt|t)-(.createdAt|t))|med|tostring) else "-" end)s"' "$QDIR"/p*.json
+    ;;
+
   delete-ami)
     TARGET=${2:?usage: bench.sh delete-ami <ami-id|all> [-y]}
     CONFIRM=${3:-}
@@ -584,6 +717,8 @@ usage:
   ./bench.sh delete-ami <ami-id|all> [-y]               deregister bench AMIs and delete their snapshots
   ./bench.sh config                                     re-pick key pair and security group
   ./bench.sh bill [--all] [today|<days>]                spend per day and by usage type (--all: untagged SpotUsage)
+  ./bench.sh history [today|<days>|<start> [<end>]]     bench boxes launched in the range: launch, end, how it ended
+  ./bench.sh queue [days]                               runner queue on PEERTUBE_URL (needs PEERTUBE_ADMIN_TOKEN)
 EOF
     exit 1
     ;;

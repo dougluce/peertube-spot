@@ -72,6 +72,8 @@ export VOLUME_GB=60
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
 ./bench.sh bill [--all] [today|<days>]   # spend per day and by usage type (see Spend)
+./bench.sh history [today|<days>|<start> [<end>]]  # bench boxes launched in the range: launch, end, how it ended (see History)
+./bench.sh queue [days]                         # runner queue on PEERTUBE_URL (default 7-day error window). Needs PEERTUBE_ADMIN_TOKEN (see Queue)
 ```
 
 Each launch:
@@ -82,6 +84,26 @@ Each launch:
 - Tags the instance `purpose=peertube-bench`, plus `os` and `family`. `list` and `terminate all` use that tag, so they only touch bench boxes.
 - Resolves the AMI at launch time. Ubuntu uses the Canonical SSM parameter for 24.04. FreeBSD uses the newest `FreeBSD 15.2-RELEASE-<arch> cloud-init UFS` image from account `782442783595`.
 - Waits for the instance to reach `running`, then prints the instance ID, its public and private IPs, the SSH command, and the bootstrap log command.
+
+## Queue
+
+`./bench.sh queue [days]` summarizes the PeerTube runner job queue on `PEERTUBE_URL` (default `https://vids-origin.horph.com`). It is read-only: it never claims or changes a job.
+
+- Needs an admin or moderator access token in `PEERTUBE_ADMIN_TOKEN`. The runner registration token (`RUNNER_TOKEN`) does not work for this.
+- The API has no state filter and caps pages at 100 jobs, so the command reads every job (about 400 requests, 4 at a time). Expect about 90 seconds on the current queue.
+- Output: counts by state, pending or processing jobs, errors in the last N days grouped by type and message, completed and errored counts per runner, and median run and queue-wait time per job type.
+- Needs `jq`.
+
+## History
+
+`./bench.sh history` lists bench boxes launched in a date range (UTC, inclusive; default `today`). Each row has launch time, end time, instance, type, and how it ended. Source is CloudTrail, which keeps 90 days. `describe-instances` forgets terminated boxes after about an hour, so it is not used for history.
+
+- `terminated (API)`: a `TerminateInstances` call was recorded, and the end time is that call.
+- `running`, `pending`, `stopping`, `stopped`: no terminate record, and EC2 reports that state now.
+- `ended, no API terminate (spot reclaim?)`: no terminate record and EC2 no longer reports the box. The end time is unknown (`?`).
+- Spot reclaims (`BidEvictedEvent`) are listed at the bottom with times only. CloudTrail does not name the instance for them.
+- Only instances launched in the range are listed. A box launched before the range and ended inside it is missed.
+- Needs `jq`.
 
 ## Spend
 
