@@ -1,6 +1,8 @@
-# PeerTube runner benchmark boxes (EC2 spot)
+# PeerTube runner runner
 
-Four spot instances for benchmarking PeerTube runner jobs:
+A script for building, launching, accessing, and terminating EC2 spot
+instances for doing Peertube runner tasks: transcription, transcoding,
+etc.
 
 | Launch command                  | OS               | Architecture      | Instance type | Login user |
 |---------------------------------|------------------|-------------------|---------------|------------|
@@ -66,9 +68,10 @@ export VOLUME_GB=60
 ./bench.sh amis                            # every bench AMI: id, name, state, os, family, created, label, source
 ./bench.sh delete-ami <ami-id|all> [-y]   # deregister bench AMIs, then delete their snapshots. Asks first unless -y. Does not touch instances.
 ./bench.sh list                          # status, IPs, launch times, every state, and IMAGE (custom: <name> or default (<ami-id>))
-./bench.sh ssh <id-or-unique-substring>  # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override)
+./bench.sh ssh [-v] <id-or-unique-substring>  # shell via ProxyJump orla to the private IP (SSH_KEY, JUMP_HOST override). -v also prints the exact ssh command, quoted to paste
 ./bench.sh terminate <instance-id>       # stop one box
 ./bench.sh terminate all                 # stop every bench box
+./bench.sh bill [--all] [today|<days>]   # spend per day and by usage type (see Spend)
 ```
 
 Each launch:
@@ -79,6 +82,16 @@ Each launch:
 - Tags the instance `purpose=peertube-bench`, plus `os` and `family`. `list` and `terminate all` use that tag, so they only touch bench boxes.
 - Resolves the AMI at launch time. Ubuntu uses the Canonical SSM parameter for 24.04. FreeBSD uses the newest `FreeBSD 15.2-RELEASE-<arch> cloud-init UFS` image from account `782442783595`.
 - Waits for the instance to reach `running`, then prints the instance ID, its public and private IPs, the SSH command, and the bootstrap log command.
+
+## Spend
+
+`./bench.sh bill` queries Cost Explorer (`us-east-1`, regardless of `REGION`) and prints spend per day and by usage type. It defaults to `today`. `bill <days>` covers that many days, ending today.
+
+- **Default: filter by tag.** Counts only resources tagged `purpose=peertube-bench`. This needs the `purpose` tag activated as a cost allocation tag in the Billing console. Activation takes up to 24 hours and applies only to usage after that. Until then the tag filter returns nothing.
+- **`--all`: no tag filter.** Shows every `SpotUsage` line item in the account, including non-bench spot usage.
+- If the tagged total is $0, `bill` prints "No usage when filtering by tag, try --all to show all spot usage." If untagged spot usage is higher than tagged spot usage, it prints how much is untagged and suggests `--all`.
+- Cost Explorer lags about a day, so today's figure is partial.
+- Each run makes two Cost Explorer calls (tagged and untagged), about $0.02 total. `--all` makes one.
 
 ## What gets installed
 

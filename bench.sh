@@ -7,6 +7,7 @@
 #   ./bench.sh ssh [-v] <instance-id>                      shell on a bench box via ProxyJump (-v also prints the ssh command)
 #   ./bench.sh terminate <instance-id|all>                 stop billing
 #   ./bench.sh config                                      re-pick key pair and security group
+#   ./bench.sh bill [--all] [today|<days>]                 spend per day and by usage type (--all: untagged SpotUsage)
 #
 # ssh uses SSH_KEY (default ~/.ssh/aws-freebsd-us-east-1-primary) and JUMP_HOST (default orla),
 # and connects to the private IP.
@@ -460,6 +461,84 @@ case "$cmd" in
       --output table
     ;;
 
+  bill)
+    # Default: spend on resources tagged purpose=$TAG_VAL (needs the tag activated for cost allocation).
+    # --all: no tag filter, only SpotUsage line items.
+    SHOW=tag; SPAN=today
+    for a in "${@:2}"; do
+      case "$a" in
+        --all) SHOW=all ;;
+        *) SPAN=$a ;;
+      esac
+    done
+    if [ "$SPAN" = today ]; then DAYS=1; else DAYS=$SPAN; fi
+    case "$DAYS" in ''|*[!0-9]*|0) echo "usage: bench.sh bill [--all] [today|<days>]" >&2; exit 1 ;; esac
+    if date -v-1d +%F >/dev/null 2>&1; then
+      START=$(date -u -v-$((DAYS - 1))d +%F); END=$(date -u -v+1d +%F)
+    else
+      START=$(date -u -d "$((DAYS - 1)) days ago" +%F); END=$(date -u -d "tomorrow" +%F)
+    fi
+    # Rows of "day<TAB>usage type<TAB>USD". One Cost Explorer call per query.
+    ce_rows() {  # $1: tag | none
+      local -a f=()
+      [ "$1" = tag ] && f=(--filter '{"Tags":{"Key":"purpose","Values":["'"$TAG_VAL"'"]}}')
+      aws ce get-cost-and-usage --region us-east-1 --time-period "Start=$START,End=$END" \
+        --granularity DAILY --metrics UnblendedCost --group-by Type=DIMENSION,Key=USAGE_TYPE \
+        ${f[@]+"${f[@]}"} \
+        --query 'ResultsByTime[].[TimePeriod.Start, Groups[].join(`\t`, [Keys[0], Metrics.UnblendedCost.Amount])]' \
+        --output text \
+        | awk -F'\t' '/^20/ {day=$1; next} { for (i = 1; i < NF; i += 2) printf "%s\t%s\t%s\n", day, $i, $(i+1) }'
+    }
+    # Print per-day and by-usage-type totals for rows on stdin.
+    show_rows() {
+      awk -F'\t' '{ d[$1] += $3 } END { for (k in d) printf "%s\t%.6f\n", k, d[k] }' | sort |
+        awk -F'\t' '{ printf "  %s  $%.4f\n", $1, $2 }'
+    }
+    show_types() {
+      awk -F'\t' '{ s[$2] += $3 } END { for (k in s) if (s[k] > 0) printf "%s\t%.6f\n", k, s[k] }' | sort -t$'\t' -k2 -rn |
+        awk -F'\t' '{ printf "  %-40s $%.4f\n", $1, $2 }'
+    }
+    sum_rows() { awk -F'\t' '{ s += $3 } END { printf "%.6f", s }'; }
+    sum_spot() { awk -F'\t' '$2 ~ /SpotUsage/ { s += $3 } END { printf "%.6f", s }'; }
+
+    if [ "$SHOW" = all ]; then
+      ROWS=$(ce_rows none | awk -F'\t' '$2 ~ /SpotUsage/')
+      echo "all spot usage (SpotUsage line items, not tag-filtered) $START to $END (end exclusive), UTC."
+      echo "Cost Explorer lags about a day; today is partial."
+      echo
+      if [ -z "$ROWS" ]; then echo "  no spot usage in this period"; exit 0; fi
+      printf '%s\n' "$ROWS" | show_rows
+      echo
+      echo "by usage type:"
+      printf '%s\n' "$ROWS" | show_types
+      exit 0
+    fi
+
+    # Default: tag-filtered report. Also fetch unfiltered rows to compare spot totals.
+    TAG_ROWS=$(ce_rows tag)
+    ALL_ROWS=$(ce_rows none)
+    TAG_TOTAL=$(printf '%s\n' "$TAG_ROWS" | sum_rows)
+    if awk -v t="$TAG_TOTAL" 'BEGIN { exit !(t < 0.00005) }'; then
+      echo "No usage when filtering by tag, try --all to show all spot usage."
+      exit 0
+    fi
+    echo "bench spend (tag purpose=$TAG_VAL) $START to $END (end exclusive), UTC."
+    echo "Cost Explorer lags about a day; today is partial."
+    echo
+    echo "per day:"
+    printf '%s\n' "$TAG_ROWS" | show_rows
+    echo "  total  \$$TAG_TOTAL"
+    echo
+    echo "by usage type:"
+    printf '%s\n' "$TAG_ROWS" | show_types
+    EXTRA=$(awk -v a="$(printf '%s\n' "$ALL_ROWS" | sum_spot)" -v t="$(printf '%s\n' "$TAG_ROWS" | sum_spot)" \
+      'BEGIN { d = a - t; if (d >= 0.00005) printf "%.4f", d }')
+    if [ -n "$EXTRA" ]; then
+      echo
+      echo "there's more usage: \$$EXTRA of spot usage is not tagged purpose=$TAG_VAL. Use --all to show non-filtered output."
+    fi
+    ;;
+
   delete-ami)
     TARGET=${2:?usage: bench.sh delete-ami <ami-id|all> [-y]}
     CONFIRM=${3:-}
@@ -504,6 +583,7 @@ usage:
   ./bench.sh amis                                        list bench AMIs, all states
   ./bench.sh delete-ami <ami-id|all> [-y]               deregister bench AMIs and delete their snapshots
   ./bench.sh config                                     re-pick key pair and security group
+  ./bench.sh bill [--all] [today|<days>]                spend per day and by usage type (--all: untagged SpotUsage)
 EOF
     exit 1
     ;;
